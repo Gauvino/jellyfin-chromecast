@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, test, vi } from 'vitest';
 import {
+    onEnded,
     onMediaFinished,
     onStopPlayerBeforePlaybackDone,
     translateItems
@@ -37,10 +38,13 @@ const mocks = vi.hoisted(() => {
     return {
         connectionError: vi.fn(),
         getItem: vi.fn(),
+        getReportingParams: vi.fn(),
         onStop: vi.fn(),
         // The stub, unless a test gives the playback state it needs.
         playbackState: stub,
+        playNextItem: vi.fn(),
         reportPlaybackStopped: vi.fn(),
+        resetPlaybackScope: vi.fn(),
         stopActiveEncodings: vi.fn(),
         stoppedDuringLoad: new Set<string>(),
         stub,
@@ -54,7 +58,7 @@ vi.mock('../../helpers', () => ({
     getCurrentPositionTicks: vi.fn(),
     getInstantMixItems: vi.fn(),
     getMetadata: vi.fn(),
-    getReportingParams: vi.fn(),
+    getReportingParams: mocks.getReportingParams,
     getShuffleItems: vi.fn(),
     getStopPositionTicks: vi.fn(),
     getStreamByIndex: vi.fn(),
@@ -81,7 +85,16 @@ vi.mock('../playbackManager', () => ({
                     return mocks.playbackState;
                 }
 
-                return key === 'onStop' ? mocks.onStop : mocks.stub;
+                switch (key) {
+                    case 'onStop':
+                        return mocks.onStop;
+                    case 'playNextItem':
+                        return mocks.playNextItem;
+                    case 'resetPlaybackScope':
+                        return mocks.resetPlaybackScope;
+                    default:
+                        return mocks.stub;
+                }
             }
         }
     )
@@ -155,5 +168,103 @@ describe('the end of a media', () => {
 
         expect(mocks.stopActiveEncodings).toHaveBeenCalledTimes(1);
         expect(mocks.stopActiveEncodings).toHaveBeenCalledWith('stopped');
+    });
+});
+
+/**
+ * Start loading the next item of the queue, as far as the playback state goes.
+ * @returns true, there is a next item
+ */
+function playNext(): boolean {
+    Object.assign(mocks.playbackState, {
+        itemId: 'next',
+        playSessionId: 'next-session'
+    });
+
+    return true;
+}
+
+describe('a media that plays to its end', () => {
+    // A play session of its own for each test, as each load has.
+    let run = 0;
+    let session = '';
+
+    beforeEach(() => {
+        session = `ended-session-${++run}`;
+        mocks.playbackState = {
+            isChangingStream: false,
+            itemId: 'ended',
+            playSessionId: session
+        };
+        mocks.getReportingParams.mockImplementation(
+            (state: { itemId: string; playSessionId: string }) => ({
+                ItemId: state.itemId,
+                PlaySessionId: state.playSessionId
+            })
+        );
+        // As the real one, it clears the playback state in place.
+        mocks.resetPlaybackScope.mockImplementation(() =>
+            Object.assign(mocks.playbackState, {
+                itemId: '',
+                playSessionId: ''
+            })
+        );
+    });
+
+    // ENDED comes before MEDIA_FINISHED: the scope is reset, and the next
+    // item may already be loading, by the time the stop is reported.
+    // The idle screen comes once, from ENDED, and only when nothing follows.
+    test.each([
+        ['the last of its queue', (): boolean => false, 1],
+        ['followed by an item already loading', playNext, 0]
+    ])(
+        'reports its own stop when it is %s',
+        async (_case, playNextItem, idleScreens) => {
+            mocks.playNextItem.mockImplementation(playNextItem);
+
+            onEnded();
+            await onMediaFinished({
+                currentMediaTime: 150,
+                endedReason: 'END_OF_STREAM'
+            });
+
+            expect(mocks.reportPlaybackStopped).toHaveBeenCalledTimes(1);
+            expect(mocks.reportPlaybackStopped).toHaveBeenCalledWith(
+                expect.objectContaining({ itemId: 'ended' }),
+                expect.objectContaining({
+                    ItemId: 'ended',
+                    PlaySessionId: session
+                })
+            );
+            expect(mocks.onStop).toHaveBeenCalledTimes(idleScreens);
+        }
+    );
+
+    test('is reported once when MEDIA_FINISHED comes before ENDED', async () => {
+        mocks.playNextItem.mockImplementation(playNext);
+
+        await onMediaFinished({ endedReason: 'END_OF_STREAM' });
+        onEnded();
+        // Then the next item ends, in the same order.
+        await onMediaFinished({ endedReason: 'END_OF_STREAM' });
+
+        expect(mocks.reportPlaybackStopped).toHaveBeenCalledTimes(2);
+        expect(mocks.reportPlaybackStopped).toHaveBeenLastCalledWith(
+            expect.objectContaining({ itemId: 'next' }),
+            expect.objectContaining({ ItemId: 'next' })
+        );
+    });
+
+    test('is not reported when a change of stream ended it', async () => {
+        // The copy of a media whose MEDIA_FINISHED never came is not reused.
+        onEnded();
+        mocks.playbackState = { isChangingStream: true };
+        vi.clearAllMocks();
+
+        onEnded();
+        await onMediaFinished({ endedReason: 'END_OF_STREAM' });
+
+        expect(mocks.resetPlaybackScope).not.toHaveBeenCalled();
+        expect(mocks.reportPlaybackStopped).not.toHaveBeenCalled();
     });
 });

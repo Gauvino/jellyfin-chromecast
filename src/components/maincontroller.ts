@@ -202,6 +202,12 @@ function defaultOnStop(): void {
     PlaybackManager.onStop();
 }
 
+// The playback state of the media that played to its end. ENDED resets the
+// scope and starts the next item before MEDIA_FINISHED reports the stop.
+let endedPlaybackState: PlaybackState | null = null;
+// The play session whose stop MEDIA_FINISHED reported last.
+let reportedPlaySessionId = '';
+
 /**
  * Report the stop of the media that finished.
  * @param mediaFinishedEvent - why and where the media finished
@@ -212,7 +218,13 @@ export async function onMediaFinished(
         'currentMediaTime' | 'endedReason'
     >
 ): Promise<void> {
-    const playbackState = PlaybackManager.playbackState;
+    const ended =
+        mediaFinishedEvent.endedReason === 'END_OF_STREAM'
+            ? endedPlaybackState
+            : null;
+    const playbackState = ended ?? PlaybackManager.playbackState;
+
+    endedPlaybackState = null;
 
     // Don't notify server or client if changing streams, but notify next time.
     if (playbackState.isChangingStream) {
@@ -238,6 +250,7 @@ export async function onMediaFinished(
         return;
     }
 
+    reportedPlaySessionId = playbackState.playSessionId;
     await reportPlaybackStopped(playbackState, {
         ...getReportingParams(playbackState),
         PositionTicks: getStopPositionTicks(
@@ -246,7 +259,11 @@ export async function onMediaFinished(
         )
     });
 
-    defaultOnStop();
+    // ENDED has moved on already, to the next item or to the idle screen:
+    // onStop now would put that screen over the next item.
+    if (!ended) {
+        defaultOnStop();
+    }
 }
 
 window.playerManager.addEventListener(
@@ -259,23 +276,35 @@ window.playerManager.addEventListener(
     defaultOnStop
 );
 
+/**
+ * Move on from the media that played to its end.
+ */
+export function onEnded(): void {
+    const playbackState = PlaybackManager.playbackState;
+
+    // If we're changing streams, do not report playback ended.
+    if (playbackState.isChangingStream) {
+        endedPlaybackState = null;
+
+        return;
+    }
+
+    // Unless MEDIA_FINISHED came first and reported it already.
+    endedPlaybackState =
+        playbackState.playSessionId === reportedPlaySessionId
+            ? null
+            : { ...playbackState };
+    PlaybackManager.resetPlaybackScope();
+
+    if (!PlaybackManager.playNextItem()) {
+        PlaybackManager.resetPlaylist();
+        PlaybackManager.onStop();
+    }
+}
+
 window.playerManager.addEventListener(
     cast.framework.events.EventType.ENDED,
-    (): void => {
-        const playbackState = PlaybackManager.playbackState;
-
-        // If we're changing streams, do not report playback ended.
-        if (playbackState.isChangingStream) {
-            return;
-        }
-
-        PlaybackManager.resetPlaybackScope();
-
-        if (!PlaybackManager.playNextItem()) {
-            PlaybackManager.resetPlaylist();
-            PlaybackManager.onStop();
-        }
-    }
+    onEnded
 );
 
 // Notify of playback start as soon as the media is playing. Only then is the tick position good.
