@@ -92,6 +92,7 @@ describe('the item a queue moves to', () => {
             nextItem([french, english, forcedSubtitles, fullSubtitles]),
             {
                 audioStreamIndex: 1,
+                mediaSourceId: 'nextSource',
                 startPositionTicks: 838000000,
                 subtitleStreamIndex: 4
             }
@@ -103,6 +104,7 @@ describe('the item a queue moves to', () => {
             nextItem([french, english, fullSubtitles, forcedSubtitles]),
             {
                 audioStreamIndex: 1,
+                mediaSourceId: 'nextSource',
                 startPositionTicks: 838000000,
                 subtitleStreamIndex: 4
             }
@@ -113,6 +115,7 @@ describe('the item a queue moves to', () => {
             { RememberSubtitleSelections: true },
             nextItem([english, french, fullSubtitles]),
             {
+                mediaSourceId: 'nextSource',
                 startPositionTicks: 838000000,
                 subtitleStreamIndex: -1
             }
@@ -134,6 +137,7 @@ describe('the item a queue moves to', () => {
             nextItem([french, spanishSubtitles, unlabeledSubtitles]),
             {
                 audioStreamIndex: 1,
+                mediaSourceId: 'nextSource',
                 startPositionTicks: 838000000,
                 subtitleStreamIndex: 3
             }
@@ -143,7 +147,11 @@ describe('the item a queue moves to', () => {
             unlabeled,
             keepBoth,
             nextItem([french, spanishSubtitles]),
-            { audioStreamIndex: 1, startPositionTicks: 838000000 }
+            {
+                audioStreamIndex: 1,
+                mediaSourceId: 'nextSource',
+                startPositionTicks: 838000000
+            }
         ],
         [
             'leaves the tracks to the server for an item with several versions',

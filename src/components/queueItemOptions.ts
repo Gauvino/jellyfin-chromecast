@@ -148,7 +148,10 @@ export function getQueueItemOptions(
     configuration?: UserConfiguration | null
 ): Pick<
     PlayRequest,
-    'audioStreamIndex' | 'startPositionTicks' | 'subtitleStreamIndex'
+    | 'audioStreamIndex'
+    | 'mediaSourceId'
+    | 'startPositionTicks'
+    | 'subtitleStreamIndex'
 > {
     const options: ReturnType<typeof getQueueItemOptions> = {};
     // Stream indexes belong to a version. Of several, the receiver picks the
@@ -185,6 +188,15 @@ export function getQueueItemOptions(
 
     if (subtitleStreamIndex !== undefined) {
         options.subtitleStreamIndex = subtitleStreamIndex;
+    }
+
+    // The server applies stream indexes only along with the version they
+    // belong to: without it, it plays the tracks it would pick itself.
+    if (
+        source?.Id &&
+        (audioStreamIndex !== undefined || subtitleStreamIndex !== undefined)
+    ) {
+        options.mediaSourceId = source.Id;
     }
 
     return options;
