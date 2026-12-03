@@ -1,0 +1,191 @@
+import type {
+    BaseItemDto,
+    MediaStream,
+    UserConfiguration
+} from '@jellyfin/sdk/lib/generated-client';
+import { describe, expect, test } from 'vitest';
+import { getQueueItemOptions, type PreviousItem } from '../queueItemOptions';
+
+const french: MediaStream = {
+    Codec: 'aac',
+    DisplayTitle: 'French - AAC - Stereo',
+    Language: 'fre',
+    Type: 'Audio'
+};
+const english: MediaStream = {
+    Codec: 'aac',
+    DisplayTitle: 'English - AAC - Stereo',
+    Language: 'eng',
+    Type: 'Audio'
+};
+const fullSubtitles: MediaStream = {
+    Codec: 'subrip',
+    DisplayTitle: 'English - SUBRIP',
+    Language: 'eng',
+    Type: 'Subtitle'
+};
+const forcedSubtitles: MediaStream = {
+    ...fullSubtitles,
+    DisplayTitle: 'English (Forced) - SUBRIP',
+    IsForced: true
+};
+// An external file named without its language.
+const unlabeledSubtitles: MediaStream = { Codec: 'subrip', Type: 'Subtitle' };
+const spanishSubtitles: MediaStream = {
+    Codec: 'subrip',
+    Language: 'spa',
+    Type: 'Subtitle'
+};
+
+/**
+ * Number streams as a file lists them, after its video.
+ * @param streams - streams in the order of the file
+ * @returns the streams with their indexes
+ */
+function indexed(streams: MediaStream[]): MediaStream[] {
+    const all: MediaStream[] = [{ Type: 'Video' }, ...streams];
+
+    return all.map((stream, index) => ({ ...stream, Index: index }));
+}
+
+// French audio and full English subtitles picked on the item before.
+const previous: PreviousItem = {
+    audioStreamIndex: 2,
+    itemId: 'previous',
+    mediaSource: {
+        MediaStreams: indexed([english, french, fullSubtitles, forcedSubtitles])
+    },
+    subtitleStreamIndex: 3
+};
+const unlabeled: PreviousItem = {
+    audioStreamIndex: 1,
+    itemId: 'previous',
+    mediaSource: { MediaStreams: indexed([french, unlabeledSubtitles]) },
+    subtitleStreamIndex: 2
+};
+const keepBoth: UserConfiguration = {
+    RememberAudioSelections: true,
+    RememberSubtitleSelections: true
+};
+
+/**
+ * The item a queue moves to.
+ * @param streams - its streams, in the order of its file
+ * @param item - what differs from an item resumed at 83.8 s
+ * @returns the item
+ */
+function nextItem(streams: MediaStream[], item: BaseItemDto = {}): BaseItemDto {
+    return {
+        Id: 'next',
+        MediaSources: [{ Id: 'nextSource', MediaStreams: indexed(streams) }],
+        UserData: { PlaybackPositionTicks: 838000000 },
+        ...item
+    };
+}
+
+describe('the item a queue moves to', () => {
+    test.each([
+        [
+            'keeps the picked languages under their own indexes',
+            previous,
+            keepBoth,
+            nextItem([french, english, forcedSubtitles, fullSubtitles]),
+            {
+                audioStreamIndex: 1,
+                startPositionTicks: 838000000,
+                subtitleStreamIndex: 4
+            }
+        ],
+        [
+            'keeps forced subtitles forced',
+            { ...previous, subtitleStreamIndex: 4 },
+            keepBoth,
+            nextItem([french, english, fullSubtitles, forcedSubtitles]),
+            {
+                audioStreamIndex: 1,
+                startPositionTicks: 838000000,
+                subtitleStreamIndex: 4
+            }
+        ],
+        [
+            'keeps subtitles turned off',
+            { ...previous, subtitleStreamIndex: -1 },
+            { RememberSubtitleSelections: true },
+            nextItem([english, french, fullSubtitles]),
+            {
+                startPositionTicks: 838000000,
+                subtitleStreamIndex: -1
+            }
+        ],
+        [
+            'leaves a track with no match to the server',
+            previous,
+            keepBoth,
+            nextItem([
+                { ...english, DisplayTitle: 'German', Language: 'ger' },
+                { ...fullSubtitles, DisplayTitle: 'German', Language: 'ger' }
+            ]),
+            { startPositionTicks: 838000000 }
+        ],
+        [
+            'matches subtitles with no language to subtitles with none',
+            unlabeled,
+            keepBoth,
+            nextItem([french, spanishSubtitles, unlabeledSubtitles]),
+            {
+                audioStreamIndex: 1,
+                startPositionTicks: 838000000,
+                subtitleStreamIndex: 3
+            }
+        ],
+        [
+            'never matches subtitles with no language to another language',
+            unlabeled,
+            keepBoth,
+            nextItem([french, spanishSubtitles]),
+            { audioStreamIndex: 1, startPositionTicks: 838000000 }
+        ],
+        [
+            'leaves the tracks to the server for an item with several versions',
+            previous,
+            keepBoth,
+            {
+                ...nextItem([french, english, forcedSubtitles, fullSubtitles]),
+                MediaSources: [
+                    { Id: 'first', MediaStreams: indexed([english, french]) },
+                    { Id: 'second', MediaStreams: indexed([french, english]) }
+                ]
+            },
+            { startPositionTicks: 838000000 }
+        ],
+        [
+            'leaves the tracks to the server when the user does not keep them',
+            previous,
+            {
+                RememberAudioSelections: false,
+                RememberSubtitleSelections: false
+            },
+            nextItem([french, english, forcedSubtitles, fullSubtitles]),
+            { startPositionTicks: 838000000 }
+        ],
+        [
+            'starts from the beginning when it was never played',
+            previous,
+            undefined,
+            nextItem([french], { UserData: {} }),
+            {}
+        ],
+        // A repeat: its resume point is the one its stop is about to clear.
+        [
+            'starts from the beginning when it is the item that ended',
+            previous,
+            undefined,
+            nextItem([french], { Id: 'previous' }),
+            {}
+        ]
+    ])('%s', (_case, previousItem, configuration, item, options) => {
+        expect(getQueueItemOptions(item, previousItem, configuration)).toEqual(
+            options
+        );
+    });
+});

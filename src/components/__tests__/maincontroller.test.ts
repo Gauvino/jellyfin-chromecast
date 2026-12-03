@@ -5,6 +5,7 @@ import {
     onStopPlayerBeforePlaybackDone,
     translateItems
 } from '../maincontroller';
+import type { PreviousItem } from '../queueItemOptions';
 
 const mocks = vi.hoisted(() => {
     /**
@@ -39,9 +40,11 @@ const mocks = vi.hoisted(() => {
         connectionError: vi.fn(),
         getItem: vi.fn(),
         getReportingParams: vi.fn(),
+        getUser: vi.fn(),
         onStop: vi.fn(),
         // The stub, unless a test gives the playback state it needs.
         playbackState: stub,
+        playItemInternal: vi.fn(),
         playNextItem: vi.fn(),
         reportPlaybackStopped: vi.fn(),
         resetPlaybackScope: vi.fn(),
@@ -62,6 +65,7 @@ vi.mock('../../helpers', () => ({
     getShuffleItems: vi.fn(),
     getStopPositionTicks: vi.fn(),
     getStreamByIndex: vi.fn(),
+    getUser: mocks.getUser,
     TicksPerSecond: 10000000,
     ticksToSeconds: vi.fn(),
     translateRequestedItems: mocks.translateRequestedItems
@@ -88,6 +92,8 @@ vi.mock('../playbackManager', () => ({
                 switch (key) {
                     case 'onStop':
                         return mocks.onStop;
+                    case 'playItemInternal':
+                        return mocks.playItemInternal;
                     case 'playNextItem':
                         return mocks.playNextItem;
                     case 'resetPlaybackScope':
@@ -255,6 +261,24 @@ describe('a media that plays to its end', () => {
         );
     });
 
+    test('hands its state to the next item of the queue', () => {
+        Object.assign(mocks.playbackState, {
+            audioStreamIndex: 2,
+            subtitleStreamIndex: 3
+        });
+
+        onEnded();
+
+        expect(mocks.playNextItem).toHaveBeenCalledWith(
+            false,
+            expect.objectContaining({
+                audioStreamIndex: 2,
+                itemId: 'ended',
+                subtitleStreamIndex: 3
+            })
+        );
+    });
+
     test('is not reported when a change of stream ended it', async () => {
         // The copy of a media whose MEDIA_FINISHED never came is not reused.
         onEnded();
@@ -266,5 +290,115 @@ describe('a media that plays to its end', () => {
 
         expect(mocks.resetPlaybackScope).not.toHaveBeenCalled();
         expect(mocks.reportPlaybackStopped).not.toHaveBeenCalled();
+    });
+});
+
+describe('an item the queue moves to', () => {
+    // The tracks picked on the item before: French audio, full English subtitles.
+    const previous: PreviousItem = {
+        audioStreamIndex: 2,
+        itemId: 'previous',
+        mediaSource: {
+            MediaStreams: [
+                { Index: 0, Type: 'Video' },
+                { Codec: 'aac', Index: 1, Language: 'eng', Type: 'Audio' },
+                { Codec: 'aac', Index: 2, Language: 'fre', Type: 'Audio' },
+                {
+                    Codec: 'subrip',
+                    Index: 3,
+                    Language: 'eng',
+                    Type: 'Subtitle'
+                },
+                {
+                    Codec: 'subrip',
+                    Index: 4,
+                    IsForced: true,
+                    Language: 'eng',
+                    Type: 'Subtitle'
+                }
+            ]
+        },
+        subtitleStreamIndex: 3
+    };
+
+    beforeEach(() => {
+        // Its tracks come in another order, under other indexes.
+        mocks.getItem.mockResolvedValue({
+            data: {
+                Id: 'next',
+                MediaSources: [
+                    {
+                        Id: 'nextSource',
+                        MediaStreams: [
+                            { Index: 0, Type: 'Video' },
+                            {
+                                Codec: 'aac',
+                                Index: 1,
+                                Language: 'fre',
+                                Type: 'Audio'
+                            },
+                            {
+                                Codec: 'aac',
+                                Index: 2,
+                                Language: 'eng',
+                                Type: 'Audio'
+                            },
+                            {
+                                Codec: 'subrip',
+                                Index: 3,
+                                IsForced: true,
+                                Language: 'eng',
+                                Type: 'Subtitle'
+                            },
+                            {
+                                Codec: 'subrip',
+                                Index: 4,
+                                Language: 'eng',
+                                Type: 'Subtitle'
+                            }
+                        ]
+                    }
+                ],
+                UserData: { PlaybackPositionTicks: 838000000 }
+            }
+        });
+        mocks.getUser.mockResolvedValue({
+            Configuration: {
+                RememberAudioSelections: true,
+                RememberSubtitleSelections: true
+            }
+        });
+    });
+
+    test('keeps the languages picked on the item before, from its resume point', async () => {
+        await onStopPlayerBeforePlaybackDone(
+            { Id: 'next' },
+            { items: [] },
+            previous
+        );
+
+        expect(mocks.playItemInternal).toHaveBeenCalledWith(
+            expect.objectContaining({ Id: 'next' }),
+            expect.objectContaining({
+                audioStreamIndex: 1,
+                startPositionTicks: 838000000,
+                subtitleStreamIndex: 4
+            })
+        );
+    });
+
+    test('still plays when the user cannot be read', async () => {
+        mocks.getUser.mockRejectedValue(new Error('Network Error'));
+
+        await onStopPlayerBeforePlaybackDone(
+            { Id: 'next' },
+            { items: [] },
+            previous
+        );
+
+        expect(mocks.playItemInternal).toHaveBeenCalledWith(
+            expect.objectContaining({ Id: 'next' }),
+            { items: [], startPositionTicks: 838000000 }
+        );
     });
 });
