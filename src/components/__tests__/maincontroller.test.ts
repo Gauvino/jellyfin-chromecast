@@ -72,6 +72,7 @@ vi.mock('../../helpers', () => ({
 }));
 vi.mock('../jellyfinActions', () => ({
     detectBitrate: vi.fn(),
+    noteStopReported: vi.fn(),
     play: vi.fn(),
     reportPlaybackProgress: vi.fn(),
     reportPlaybackStart: vi.fn(),
